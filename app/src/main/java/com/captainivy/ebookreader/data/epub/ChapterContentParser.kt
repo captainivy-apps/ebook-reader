@@ -26,6 +26,19 @@ class ImageBlock(val bitmap: Bitmap, val width: Int, val height: Int) : Block()
 /** 水平分隔线 */
 object HorizontalRuleBlock : Block()
 
+/**
+ * 表格块：按行保存单元格纯文本，最多前 [headerRows] 行按表头样式渲染。
+ *
+ * 排版时绘制表格线条；[plainText] 用于字符偏移统计与朗读，保持与阅读进度基准一致。
+ */
+class TableBlock(
+    val rows: List<List<String>>,
+    val headerRows: Int = 0
+) : Block() {
+    val plainText: String = rows.joinToString("\n") { row -> row.joinToString(" ") }
+    val charCount: Int get() = plainText.length
+}
+
 enum class TextStyle { NORMAL, H1, H2, H3, H4, H5, H6, LIST, QUOTE, CODE, CAPTION }
 
 /** 段落对齐方式 */
@@ -71,7 +84,13 @@ class ChapterContentParser {
             body, TextStyle.NORMAL, TextAlign.START, out, anchors,
             chapterHref, images, maxImageWidth
         )
-        val plainLength = out.sumOf { b -> if (b is TextBlock) b.text.length else 0 }
+        val plainLength = out.sumOf { b ->
+            when (b) {
+                is TextBlock -> b.text.length
+                is TableBlock -> b.charCount
+                else -> 0
+            }
+        }
         return ChapterContent(out, plainLength, anchors)
     }
 
@@ -140,6 +159,10 @@ class ChapterContentParser {
                             flush()
                             out.add(HorizontalRuleBlock)
                         }
+                        name == "table" -> {
+                            flush()
+                            parseTable(node)?.let { out.add(it) }
+                        }
                         name == "figure" -> {
                             flush()
                             processFigure(node, out, anchors, chapterHref, images, maxImageWidth)
@@ -165,6 +188,46 @@ class ChapterContentParser {
         }
         flush()
     }
+
+    /**
+     * 解析表格：收集 thead/tbody/tfoot 或直接 tr 下的 th/td，
+     * 统一补齐列数并记录表头行数。单元格只保留纯文本（含内联文字）。
+     */
+    private fun parseTable(table: Element): TableBlock? {
+        val rowElements = ArrayList<Element>()
+        for (child in table.children()) {
+            when (child.normalName()) {
+                "tr" -> rowElements.add(child)
+                "thead", "tbody", "tfoot" ->
+                    child.children().toList().filter { it.normalName() == "tr" }
+                        .forEach { rowElements.add(it) }
+            }
+        }
+        if (rowElements.isEmpty()) return null
+
+        var headerRows = 0
+        for (tr in rowElements) {
+            val hasHeaderCell = tr.children().any { it.normalName() == "th" }
+            if (hasHeaderCell) headerRows++ else break
+        }
+
+        val rawRows = rowElements.mapNotNull { tr ->
+            val cells = tr.children().toList()
+                .filter { it.normalName() == "th" || it.normalName() == "td" }
+                .map { normalizeCellText(it) }
+            cells.takeIf { it.isNotEmpty() }
+        }
+        if (rawRows.isEmpty()) return null
+
+        val columns = rawRows.maxOf { it.size }
+        val rows = rawRows.map { row ->
+            if (row.size >= columns) row else row + List(columns - row.size) { "" }
+        }
+        return TableBlock(rows, headerRows.coerceIn(0, rows.size))
+    }
+
+    private fun normalizeCellText(cell: Element): String =
+        cell.text().trim().replace(CELL_WHITESPACE, " ")
 
     /** 处理列表：为每个 li 添加项目符号/序号，并递归处理嵌套块 */
     private fun processList(
@@ -329,7 +392,13 @@ class ChapterContentParser {
         val id = el.id().ifBlank { el.attr("xml:id") }
         if (id.isEmpty() || anchors.containsKey(id)) return
         var len = buffer.length
-        for (b in out) if (b is TextBlock) len += b.text.length
+        for (b in out) {
+            when (b) {
+                is TextBlock -> len += b.text.length
+                is TableBlock -> len += b.charCount
+                else -> Unit
+            }
+        }
         anchors[id] = len
     }
 
@@ -422,6 +491,9 @@ class ChapterContentParser {
 
         /** 纯序号引用文本，如 1、[1]、(1) */
         private val NUMERIC_REF = Regex("^[\\[（(]?\\d{1,3}[\\]）)]?$")
+
+        /** 单元格内连续空白归一化为单个空格 */
+        private val CELL_WHITESPACE = Regex("\\s+")
 
         fun dirOf(path: String): String {
             val i = path.lastIndexOf('/')

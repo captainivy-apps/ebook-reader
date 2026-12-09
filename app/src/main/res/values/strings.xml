@@ -10,7 +10,7 @@
 
     <!-- 书库 -->
     <string name="library_title">书库</string>
-    <string name="library_empty">书库为空，点击右下角 + 导入 EPUB</string>
+    <string name="library_empty">书库为空，点击右下角 + 导入 EPUB / Markdown</string>
     <string name="import_book">导入书籍</string>
     <string name="import_success">导入成功</string>
     <string name="sort">排序</string>
@@ -53,7 +53,7 @@
     <string name="settings_http_section">局域网上传</string>
     <string name="settings_http_enable">开启 HTTP 局域网上传</string>
     <string name="settings_http_port">端口</string>
-    <string name="settings_http_hint">在同一局域网的电脑浏览器中打开以上地址上传 EPUB</string>
+    <string name="settings_http_hint">在同一局域网的电脑浏览器中打开以上地址上传 EPUB / Markdown</string>
     <string name="settings_http_disabled">未开启</string>
     <string name="settings_reading_section">阅读</string>
     <string name="settings_eink_device">墨水屏设备</string>

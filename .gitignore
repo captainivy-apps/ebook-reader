@@ -10,3 +10,5 @@
 local.properties
 app/build
 app/release/app-release.apk
+app/release/ebook-reader.apk
+*.zip

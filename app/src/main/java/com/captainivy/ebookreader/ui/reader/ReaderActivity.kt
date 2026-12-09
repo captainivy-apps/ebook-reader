@@ -41,6 +41,7 @@ import com.captainivy.ebookreader.data.epub.EpubArchive
 import com.captainivy.ebookreader.data.epub.ImageLoader
 import com.captainivy.ebookreader.data.epub.NoteResolver
 import com.captainivy.ebookreader.data.epub.Block
+import com.captainivy.ebookreader.data.epub.TableBlock
 import com.captainivy.ebookreader.data.epub.TextBlock
 import com.captainivy.ebookreader.data.epub.TextStyle
 import com.captainivy.ebookreader.data.migration.CharCountMigration
@@ -1005,7 +1006,13 @@ class ReaderActivity : AppCompatActivity() {
             ttsSegmentIndex = 0
             return
         }
-        val texts = l.blocks.filterIsInstance<TextBlock>().map { it.text }
+        val texts = l.blocks.mapNotNull { block ->
+            when (block) {
+                is TextBlock -> block.text
+                is TableBlock -> block.plainText
+                else -> null
+            }
+        }
         val segments = TtsSegmenter.segment(texts)
         if (fromEnd) {
             ttsSegments = segments

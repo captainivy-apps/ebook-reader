@@ -106,6 +106,12 @@ dependencies {
     implementation("org.jsoup:jsoup:1.17.2")
     implementation("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v2.0.1")
     implementation("org.apache.commons:commons-compress:1.26.2")
+    // Markdown 渲染（导入 .md 时转换为阅读器可排版的 XHTML）
+    implementation("org.commonmark:commonmark:0.22.0")
+    implementation("org.commonmark:commonmark-ext-gfm-tables:0.22.0")
+    implementation("org.commonmark:commonmark-ext-gfm-strikethrough:0.22.0")
+    implementation("org.commonmark:commonmark-ext-task-list-items:0.22.0")
+    implementation("org.commonmark:commonmark-ext-autolink:0.22.0")
 
     testImplementation("junit:junit:4.13.2")
 }

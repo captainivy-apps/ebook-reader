@@ -24,7 +24,7 @@ import java.net.ServerSocket
 import java.net.Socket
 
 /**
- * 局域网上传服务：提供网页上传 EPUB 文件，导入书库。
+ * 局域网上传服务：提供网页上传 EPUB / Markdown 文件，导入书库。
  */
 class HttpUploadService : Service() {
 
@@ -232,11 +232,11 @@ class HttpUploadService : Service() {
     private fun uploadPage(): String = page(
         "导入电子书",
         """
-        <p>选择 EPUB 文件上传到阅读器设备。</p>
+        <p>选择 EPUB 或 Markdown（.md）文件上传到阅读器设备。</p>
         <form class="box" action="/upload" method="post" enctype="multipart/form-data">
-            <input type="file" name="file" accept=".epub,application/epub+zip" multiple><br>
+            <input type="file" name="file" accept=".epub,.md,application/epub+zip,text/markdown,text/plain" multiple><br>
             <button type="submit">上传并导入</button>
-            <div class="hint">仅支持 EPUB 格式</div>
+            <div class="hint">支持 EPUB 与 Markdown（.md）格式</div>
         </form>
         """.trimIndent()
     )

@@ -12,6 +12,7 @@ import android.text.style.LeadingMarginSpan
 import com.captainivy.ebookreader.data.epub.Block
 import com.captainivy.ebookreader.data.epub.HorizontalRuleBlock
 import com.captainivy.ebookreader.data.epub.ImageBlock
+import com.captainivy.ebookreader.data.epub.TableBlock
 import com.captainivy.ebookreader.data.epub.TextAlign
 import com.captainivy.ebookreader.data.epub.TextBlock
 import com.captainivy.ebookreader.data.epub.TextStyle
@@ -37,10 +38,13 @@ class Paginator {
         val height = config.height.coerceAtLeast(1)
 
         val layouts = arrayOfNulls<StaticLayout>(blocks.size)
+        val tables = arrayOfNulls<TableLayoutData>(blocks.size)
 
         blocks.forEachIndexed { i, block ->
-            if (block is TextBlock) {
-                layouts[i] = buildTextLayout(block, config, width)
+            when (block) {
+                is TextBlock -> layouts[i] = buildTextLayout(block, config, width)
+                is TableBlock -> tables[i] = buildTableLayout(block, config, width)
+                else -> Unit
             }
         }
 
@@ -119,12 +123,46 @@ class Paginator {
                     current.add(PlacedItem(bi, 0, 0, top, ruleH, 0, width, ruleH))
                     used = top + ruleH
                 }
+                is TableBlock -> {
+                    val table = tables[bi] ?: return@forEachIndexed
+                    var row = 0
+                    while (row < table.rows.size) {
+                        val spacing = if (row == 0 && current.isNotEmpty()) {
+                            config.paragraphSpacingPx
+                        } else {
+                            0
+                        }
+                        val avail = height - used - spacing
+                        var end = row
+                        var blockH = 0
+                        while (end < table.rows.size) {
+                            val rowH = table.rows[end].height
+                            if (blockH + rowH > avail) break
+                            blockH += rowH
+                            end++
+                        }
+                        // 单行也放不下时换页；整页仍放不下则强制放置该行，避免死循环
+                        if (end == row) {
+                            if (current.isNotEmpty()) {
+                                newPage()
+                                continue
+                            }
+                            end = row + 1
+                            blockH = table.rows[row].height
+                        }
+                        val top = used + spacing
+                        current.add(PlacedItem(bi, row, end, top, blockH, 0, width, blockH))
+                        used = top + blockH
+                        row = end
+                        if (row < table.rows.size) newPage()
+                    }
+                }
             }
         }
         if (current.isNotEmpty()) pages.add(Page(current))
         if (pages.isEmpty()) pages.add(Page(emptyList()))
 
-        return ChapterLayout(blocks, layouts, pages, width, height)
+        return ChapterLayout(blocks, layouts, tables, pages, width, height)
     }
 
     // Layout.JUSTIFICATION_MODE_INTER_WORD 是 API 26 起 StaticLayout.Builder.setJustificationMode
@@ -151,6 +189,93 @@ class Paginator {
         val alignment = alignmentFor(block.style, block.align)
         val justify = config.justify && block.style == TextStyle.NORMAL
 
+        return buildStaticLayout(text, paint, width, config, alignment, justify)
+    }
+
+    /** 表格排版：等宽列 + 单元格文字换行，行高取该行最高单元格 */
+    private fun buildTableLayout(
+        block: TableBlock,
+        config: LayoutConfig,
+        width: Int
+    ): TableLayoutData? {
+        val columns = block.rows.maxOfOrNull { it.size } ?: 0
+        if (columns <= 0) return null
+
+        val size = (config.textSizePx * TABLE_TEXT_SCALE).coerceAtLeast(1f)
+        val padding = (size * 0.45f).toInt().coerceAtLeast(4)
+        val baseWidth = (width / columns).coerceAtLeast(1)
+        val columnWidths = IntArray(columns) { index ->
+            if (index == columns - 1) width - baseWidth * (columns - 1) else baseWidth
+        }
+
+        val rows = ArrayList<TableRowLayout>(block.rows.size)
+        var charStart = 0
+        block.rows.forEachIndexed { rowIndex, cells ->
+            val header = rowIndex < block.headerRows
+            val cellLayouts = ArrayList<StaticLayout>(columns)
+            var contentHeight = 0
+            for (column in 0 until columns) {
+                val text = cells.getOrElse(column) { "" }
+                val cellWidth = (columnWidths[column] - padding * 2).coerceAtLeast(1)
+                val layout = buildCellLayout(text, header, size, cellWidth, config)
+                cellLayouts.add(layout)
+                contentHeight = maxOf(contentHeight, layout.height)
+            }
+            val rowTextLength = (0 until columns)
+                .sumOf { column -> cells.getOrElse(column) { "" }.length } + (columns - 1)
+            rows.add(
+                TableRowLayout(
+                    cells = cellLayouts,
+                    height = contentHeight + padding * 2,
+                    charStart = charStart,
+                    charCount = rowTextLength
+                )
+            )
+            charStart += rowTextLength + 1
+        }
+
+        return TableLayoutData(
+            columnWidths = columnWidths,
+            cellPadding = padding,
+            headerRows = block.headerRows.coerceIn(0, rows.size),
+            rows = rows
+        )
+    }
+
+    private fun buildCellLayout(
+        text: String,
+        header: Boolean,
+        size: Float,
+        width: Int,
+        config: LayoutConfig
+    ): StaticLayout {
+        val paint = TextPaint().apply {
+            isAntiAlias = true
+            typeface = if (header) {
+                Typeface.create(config.typeface, Typeface.BOLD)
+            } else {
+                config.typeface
+            }
+            textSize = size
+        }
+        return buildStaticLayout(
+            SpannableStringBuilder(text),
+            paint,
+            width,
+            config,
+            Layout.Alignment.ALIGN_NORMAL,
+            justify = false
+        )
+    }
+
+    private fun buildStaticLayout(
+        text: CharSequence,
+        paint: TextPaint,
+        width: Int,
+        config: LayoutConfig,
+        alignment: Layout.Alignment,
+        justify: Boolean
+    ): StaticLayout {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             val builder = StaticLayout.Builder
                 .obtain(text, 0, text.length, paint, width.coerceAtLeast(1))
@@ -225,6 +350,9 @@ class Paginator {
     }
 
     companion object {
+        /** 表格字号相对正文的缩放，保证多列内容可读且能放下 */
+        private const val TABLE_TEXT_SCALE = 0.92f
+
         private val HEADING_STYLES = setOf(
             TextStyle.H1, TextStyle.H2, TextStyle.H3,
             TextStyle.H4, TextStyle.H5, TextStyle.H6

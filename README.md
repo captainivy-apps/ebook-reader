@@ -1,6 +1,6 @@
 # ebook-reader
 
-电子书阅读器安卓应用，原生开发，专注 EPUB 阅读与墨水屏体验优化。
+电子书阅读器安卓应用，原生开发，专注 EPUB / Markdown 阅读与墨水屏体验优化。
 
 - 包名：`com.captainivy.ebookreader`
 - 最低支持 Android 5.0（API 21），目标 Android 14（API 34）
@@ -10,7 +10,8 @@
 
 ### 书库
 
-- 通过系统文件选择器导入 EPUB，自动解析书名、作者、封面、目录与字数
+- 通过系统文件选择器导入 EPUB 或 Markdown（.md / .MD），自动解析书名、作者、封面、目录与字数
+- Markdown 导入时先渲染为分章内容，并按标题级别自动生成树状目录（支持章节内锚点跳转）；自动生成含书名与作者的简易封面首页（书库列表同步展示该封面）；图片以 alt 文本占位，表格按行列绘制边框
 - 列表 / 封面网格两种展示模式，网格列数随屏幕宽度自适应
 - 按最近阅读时间、导入时间排序，支持正序 / 倒序
 - 无限滚动分页加载
@@ -57,7 +58,7 @@
 
 ### 设置与统计
 
-- 局域网 HTTP 上传：开启后显示访问地址与端口（默认 8080），电脑浏览器上传 EPUB 自动入库；以前台服务运行
+- 局域网 HTTP 上传：开启后显示访问地址与端口（默认 8080），电脑浏览器上传 EPUB / Markdown 自动入库；以前台服务运行
 - 阅读统计：累计时长 / 字数 / 天数 / 书籍数、最近 7 天明细、阅读时长 Top 5、清空统计
 - TTS 引擎与模型管理
 - 墨水屏刷新间隔、键盘翻页按键、左手模式等
@@ -72,11 +73,12 @@
 | UI | 原生 Android View + ViewBinding（未使用 Compose） |
 | 数据库 | SQLite（`SQLiteOpenHelper` 手写 DAO） |
 | EPUB | XMLPullParser + Jsoup + commons-compress |
+| Markdown | commonmark-java（导入时渲染为分章 XHTML） |
 | 离线朗读 | sherpa-onnx（VITS / Kokoro） |
 | 异步 | Kotlin Coroutines |
 | JDK | Java 17 |
 
-主要依赖：`androidx.appcompat`、`androidx.recyclerview`、`androidx.constraintlayout`、`material`、`jsoup`、`sherpa-onnx`、`commons-compress`。
+主要依赖：`androidx.appcompat`、`androidx.recyclerview`、`androidx.constraintlayout`、`material`、`jsoup`、`commonmark-java`、`sherpa-onnx`、`commons-compress`。
 
 ## 构建
 
@@ -114,7 +116,8 @@ app/src/main/java/com/captainivy/ebookreader/
 │   ├── Prefs.kt               # SharedPreferences 全局设置
 │   ├── db/                    # SQLiteOpenHelper、DAO、表结构常量
 │   ├── epub/                  # EPUB 解析、目录解析、章节内容与脚注解析
-│   ├── importer/              # EPUB 导入与入库
+│   ├── markdown/              # Markdown 渲染、分章与目录生成
+│   ├── importer/              # EPUB / Markdown 导入与入库
 │   ├── migration/             # 阅读进度字符基准迁移
 │   ├── model/                 # Book / Chapter / TocItem / 统计模型
 │   ├── repo/                  # BookRepository 数据访问入口
@@ -143,7 +146,7 @@ app/src/main/java/com/captainivy/ebookreader/
 
 ## 说明
 
-- 第一期仅支持 EPUB 格式
+- 当前支持 EPUB 与 Markdown（.md / .MD）格式；Markdown 导入时先渲染为分章 XHTML，并按标题级别生成目录，图片以 alt 文本占位
 - 所有功能离线可用（除字体、TTS 模型下载与局域网传书）
 - 允许明文 HTTP（`networkSecurityConfig` 中 `cleartextTrafficPermitted`），用于从局域网 HTTP 服务导入字体；targetSdk 34 下本地网络随 `INTERNET` 隐式授予，无需 `ACCESS_LOCAL_NETWORK`（该权限仅 targetSdk ≥ 37 强制）
 - 应用面向墨水屏低配设备优化，翻页与刷新策略优先保证流畅、低残影

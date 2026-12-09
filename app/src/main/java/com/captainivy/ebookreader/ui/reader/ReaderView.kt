@@ -13,6 +13,7 @@ import android.view.View
 import com.captainivy.ebookreader.data.epub.HorizontalRuleBlock
 import com.captainivy.ebookreader.data.epub.ImageBlock
 import com.captainivy.ebookreader.data.epub.NoteRefSpan
+import com.captainivy.ebookreader.data.epub.TableBlock
 import com.captainivy.ebookreader.data.epub.TextBlock
 import com.captainivy.ebookreader.data.epub.TextStyle
 import com.captainivy.ebookreader.ui.reader.layout.ChapterLayout
@@ -42,6 +43,8 @@ class ReaderView @JvmOverloads constructor(
     var quoteBarColor: Int = Color.parseColor("#C7BFA8")
     var codeColor: Int = Color.parseColor("#EEEAE0")
     var ruleColor: Int = Color.parseColor("#CFC8B8")
+    var tableLineColor: Int = Color.parseColor("#8C8576")
+    var tableHeaderColor: Int = Color.parseColor("#ECE7DA")
     var highlightColor: Int = Color.parseColor("#F1E2AE")
 
     private var chapterLayout: ChapterLayout? = null
@@ -69,6 +72,7 @@ class ReaderView @JvmOverloads constructor(
 
     private val bgPaint = Paint().apply { style = Paint.Style.FILL }
     private val rulePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = 1f }
+    private val tableLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = 1f }
     private val imagePaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val imageRect = RectF()
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -203,6 +207,7 @@ class ReaderView @JvmOverloads constructor(
                     )
                     canvas.drawBitmap(block.bitmap, null, imageRect, imagePaint)
                 }
+                is TableBlock -> drawTable(canvas, layout, item)
                 else -> Unit
             }
         }
@@ -253,6 +258,58 @@ class ReaderView @JvmOverloads constructor(
             bgPaint.color = barColor
             canvas.drawRect(left + 5f, item.top.toFloat(), left + 8f, (item.top + item.height).toFloat(), bgPaint)
         }
+    }
+
+    /** 绘制表格：表头底色 + 单元格文字 + 行列线条（跨页时每段各自闭合） */
+    private fun drawTable(canvas: Canvas, layout: ChapterLayout, item: PlacedItem) {
+        val table = layout.tables.getOrNull(item.blockIndex) ?: return
+        val left = item.xOffset.toFloat()
+        val right = (item.xOffset + item.drawWidth).toFloat()
+        val top = item.top.toFloat()
+
+        var y = top
+        for (row in item.startLine until item.endLine) {
+            val rowLayout = table.rows.getOrNull(row) ?: break
+            if (row < table.headerRows) {
+                bgPaint.color = tableHeaderColor
+                canvas.drawRect(left, y, right, y + rowLayout.height, bgPaint)
+            }
+            y += rowLayout.height
+        }
+
+        y = top
+        for (row in item.startLine until item.endLine) {
+            val rowLayout = table.rows.getOrNull(row) ?: break
+            var x = left
+            for (column in table.columnWidths.indices) {
+                val cell = rowLayout.cells.getOrNull(column)
+                val columnWidth = table.columnWidths[column].toFloat()
+                if (cell != null) {
+                    canvas.save()
+                    canvas.clipRect(x, y, x + columnWidth, y + rowLayout.height)
+                    canvas.translate(x + table.cellPadding, y + table.cellPadding)
+                    cell.draw(canvas)
+                    canvas.restore()
+                }
+                x += columnWidth
+            }
+            y += rowLayout.height
+        }
+
+        tableLinePaint.color = tableLineColor
+        var lineY = top
+        canvas.drawLine(left, lineY, right, lineY, tableLinePaint)
+        for (row in item.startLine until item.endLine) {
+            val rowLayout = table.rows.getOrNull(row) ?: break
+            lineY += rowLayout.height
+            canvas.drawLine(left, lineY, right, lineY, tableLinePaint)
+        }
+        var lineX = left
+        for (column in table.columnWidths.indices) {
+            canvas.drawLine(lineX, top, lineX, lineY, tableLinePaint)
+            lineX += table.columnWidths[column]
+        }
+        canvas.drawLine(right, top, right, lineY, tableLinePaint)
     }
 
     private fun drawLabels(canvas: Canvas) {
