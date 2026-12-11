@@ -1,6 +1,7 @@
 package com.captainivy.ebookreader.ui.reader.layout
 
 import android.annotation.SuppressLint
+import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Build
 import android.text.Layout
@@ -12,6 +13,8 @@ import android.text.style.LeadingMarginSpan
 import com.captainivy.ebookreader.data.epub.Block
 import com.captainivy.ebookreader.data.epub.HorizontalRuleBlock
 import com.captainivy.ebookreader.data.epub.ImageBlock
+import com.captainivy.ebookreader.data.epub.MathBlock
+import com.captainivy.ebookreader.data.epub.MathSpan
 import com.captainivy.ebookreader.data.epub.TableBlock
 import com.captainivy.ebookreader.data.epub.TextAlign
 import com.captainivy.ebookreader.data.epub.TextBlock
@@ -25,7 +28,8 @@ class LayoutConfig(
     val width: Int,
     val height: Int,
     val indentFirstLine: Boolean = false,
-    val justify: Boolean = false
+    val justify: Boolean = false,
+    val textColor: Int = Color.BLACK
 )
 
 /**
@@ -33,17 +37,22 @@ class LayoutConfig(
  */
 class Paginator {
 
+    /** 跨章节复用公式位图缓存，排版在后台线程完成 */
+    private val mathRenderer = LatexMathRenderer()
+
     fun paginate(blocks: List<Block>, config: LayoutConfig): ChapterLayout {
         val width = config.width.coerceAtLeast(1)
         val height = config.height.coerceAtLeast(1)
 
         val layouts = arrayOfNulls<StaticLayout>(blocks.size)
         val tables = arrayOfNulls<TableLayoutData>(blocks.size)
+        val math = arrayOfNulls<MathLayoutData>(blocks.size)
 
         blocks.forEachIndexed { i, block ->
             when (block) {
                 is TextBlock -> layouts[i] = buildTextLayout(block, config, width)
                 is TableBlock -> tables[i] = buildTableLayout(block, config, width)
+                is MathBlock -> math[i] = buildMathLayout(block, config, width)
                 else -> Unit
             }
         }
@@ -157,12 +166,26 @@ class Paginator {
                         if (row < table.rows.size) newPage()
                     }
                 }
+                is MathBlock -> {
+                    val data = math[bi] ?: return@forEachIndexed
+                    var spacing = if (current.isNotEmpty()) config.paragraphSpacingPx else 0
+                    if (used + spacing + data.drawHeight > height && current.isNotEmpty()) {
+                        newPage()
+                        spacing = 0
+                    }
+                    val top = used + spacing
+                    val x = ((width - data.drawWidth) / 2).coerceAtLeast(0)
+                    current.add(
+                        PlacedItem(bi, 0, 0, top, data.drawHeight, x, data.drawWidth, data.drawHeight)
+                    )
+                    used = top + data.drawHeight
+                }
             }
         }
         if (current.isNotEmpty()) pages.add(Page(current))
         if (pages.isEmpty()) pages.add(Page(emptyList()))
 
-        return ChapterLayout(blocks, layouts, tables, pages, width, height)
+        return ChapterLayout(blocks, layouts, tables, math, pages, width, height)
     }
 
     // Layout.JUSTIFICATION_MODE_INTER_WORD 是 API 26 起 StaticLayout.Builder.setJustificationMode
@@ -179,9 +202,11 @@ class Paginator {
             isAntiAlias = true
             this.typeface = typeface
             textSize = size
+            color = config.textColor
         }
 
         val text = SpannableStringBuilder(block.text)
+        replaceMathSpans(text, size, config, width)
         leadingMarginFor(block, size, config)?.let {
             text.setSpan(it, 0, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
@@ -190,6 +215,64 @@ class Paginator {
         val justify = config.justify && block.style == TextStyle.NORMAL
 
         return buildStaticLayout(text, paint, width, config, alignment, justify)
+    }
+
+    /** 把行内公式占位 span 替换为渲染好的位图 span；失败时保留 LaTeX 源码文本 */
+    private fun replaceMathSpans(
+        text: SpannableStringBuilder,
+        size: Float,
+        config: LayoutConfig,
+        maxWidth: Int
+    ) {
+        val spans = text.getSpans(0, text.length, MathSpan::class.java)
+        for (span in spans) {
+            val start = text.getSpanStart(span)
+            val end = text.getSpanEnd(span)
+            text.removeSpan(span)
+            if (start < 0 || end <= start) continue
+            val bitmap = mathRenderer.render(span.latex, size, config.textColor, maxWidth) ?: continue
+            text.setSpan(
+                LatexSpan(bitmap),
+                start,
+                end,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
+    }
+
+    /** 独立公式：优先居中绘制位图，失败时回退为居中的 LaTeX 源码 */
+    private fun buildMathLayout(
+        block: MathBlock,
+        config: LayoutConfig,
+        width: Int
+    ): MathLayoutData {
+        val size = config.textSizePx * DISPLAY_MATH_SCALE
+        val bitmap = mathRenderer.render(block.latex, size, config.textColor, width)
+        if (bitmap != null) {
+            val scale = minOf(
+                1f,
+                config.height.toFloat() / bitmap.height.coerceAtLeast(1)
+            )
+            val drawWidth = (bitmap.width * scale).toInt().coerceAtLeast(1)
+            val drawHeight = (bitmap.height * scale).toInt().coerceAtLeast(1)
+            return MathLayoutData(bitmap, null, drawWidth, drawHeight)
+        }
+
+        val paint = TextPaint().apply {
+            isAntiAlias = true
+            typeface = config.typeface
+            textSize = size
+            color = config.textColor
+        }
+        val layout = buildStaticLayout(
+            SpannableStringBuilder(block.latex),
+            paint,
+            width,
+            config,
+            Layout.Alignment.ALIGN_CENTER,
+            justify = false
+        )
+        return MathLayoutData(null, layout, width, layout.height.coerceAtLeast(1))
     }
 
     /** 表格排版：等宽列 + 单元格文字换行，行高取该行最高单元格 */
@@ -257,6 +340,7 @@ class Paginator {
                 config.typeface
             }
             textSize = size
+            color = config.textColor
         }
         return buildStaticLayout(
             SpannableStringBuilder(text),
@@ -352,6 +436,9 @@ class Paginator {
     companion object {
         /** 表格字号相对正文的缩放，保证多列内容可读且能放下 */
         private const val TABLE_TEXT_SCALE = 0.92f
+
+        /** 独立公式相对正文的缩放 */
+        private const val DISPLAY_MATH_SCALE = 1.1f
 
         private val HEADING_STYLES = setOf(
             TextStyle.H1, TextStyle.H2, TextStyle.H3,

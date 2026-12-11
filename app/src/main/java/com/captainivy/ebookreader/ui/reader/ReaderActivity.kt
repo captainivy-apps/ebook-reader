@@ -41,6 +41,7 @@ import com.captainivy.ebookreader.data.epub.EpubArchive
 import com.captainivy.ebookreader.data.epub.ImageLoader
 import com.captainivy.ebookreader.data.epub.NoteResolver
 import com.captainivy.ebookreader.data.epub.Block
+import com.captainivy.ebookreader.data.epub.MathBlock
 import com.captainivy.ebookreader.data.epub.TableBlock
 import com.captainivy.ebookreader.data.epub.TextBlock
 import com.captainivy.ebookreader.data.epub.TextStyle
@@ -463,7 +464,8 @@ class ReaderActivity : AppCompatActivity() {
             width = w,
             height = h,
             indentFirstLine = prefs.indentFirstLine,
-            justify = prefs.justify
+            justify = prefs.justify,
+            textColor = binding.readerView.textColor
         )
     }
 
@@ -1010,6 +1012,7 @@ class ReaderActivity : AppCompatActivity() {
             when (block) {
                 is TextBlock -> block.text
                 is TableBlock -> block.plainText
+                is MathBlock -> block.latex
                 else -> null
             }
         }

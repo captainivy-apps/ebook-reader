@@ -11,7 +11,7 @@
 ### 书库
 
 - 通过系统文件选择器导入 EPUB 或 Markdown（.md / .MD），自动解析书名、作者、封面、目录与字数
-- Markdown 导入时先渲染为分章内容，并按标题级别自动生成树状目录（支持章节内锚点跳转）；自动生成含书名与作者的简易封面首页（书库列表同步展示该封面）；图片以 alt 文本占位，表格按行列绘制边框
+- Markdown 导入时先渲染为分章内容，并按标题级别自动生成树状目录（支持章节内锚点跳转）；自动生成含书名与作者的简易封面首页（书库列表同步展示该封面）；支持 `$...$` 行内公式与 `$$...$$` 独立公式（本地 JLaTeXMath 渲染，离线可用）；图片以 alt 文本占位，表格按行列绘制边框
 - 列表 / 封面网格两种展示模式，网格列数随屏幕宽度自适应
 - 按最近阅读时间、导入时间排序，支持正序 / 倒序
 - 无限滚动分页加载
@@ -74,11 +74,12 @@
 | 数据库 | SQLite（`SQLiteOpenHelper` 手写 DAO） |
 | EPUB | XMLPullParser + Jsoup + commons-compress |
 | Markdown | commonmark-java（导入时渲染为分章 XHTML） |
+| 数学公式 | JLaTeXMath（`ru.noties:jlatexmath-android`，本地渲染位图） |
 | 离线朗读 | sherpa-onnx（VITS / Kokoro） |
 | 异步 | Kotlin Coroutines |
 | JDK | Java 17 |
 
-主要依赖：`androidx.appcompat`、`androidx.recyclerview`、`androidx.constraintlayout`、`material`、`jsoup`、`commonmark-java`、`sherpa-onnx`、`commons-compress`。
+主要依赖：`androidx.appcompat`、`androidx.recyclerview`、`androidx.constraintlayout`、`material`、`jsoup`、`commonmark-java`、`jlatexmath-android`、`sherpa-onnx`、`commons-compress`。
 
 ## 构建
 
@@ -117,6 +118,7 @@ app/src/main/java/com/captainivy/ebookreader/
 │   ├── db/                    # SQLiteOpenHelper、DAO、表结构常量
 │   ├── epub/                  # EPUB 解析、目录解析、章节内容与脚注解析
 │   ├── markdown/              # Markdown 渲染、分章与目录生成
+│   ├── math/                  # 数学公式语法（$...$ / $$...$$）预处理与 token
 │   ├── importer/              # EPUB / Markdown 导入与入库
 │   ├── migration/             # 阅读进度字符基准迁移
 │   ├── model/                 # Book / Chapter / TocItem / 统计模型
@@ -146,7 +148,7 @@ app/src/main/java/com/captainivy/ebookreader/
 
 ## 说明
 
-- 当前支持 EPUB 与 Markdown（.md / .MD）格式；Markdown 导入时先渲染为分章 XHTML，并按标题级别生成目录，图片以 alt 文本占位
+- 当前支持 EPUB 与 Markdown（.md / .MD）格式；Markdown 导入时先渲染为分章 XHTML，并按标题级别生成目录，图片以 alt 文本占位；数学公式使用 JLaTeXMath 在本地渲染（离线可用）
 - 所有功能离线可用（除字体、TTS 模型下载与局域网传书）
 - 允许明文 HTTP（`networkSecurityConfig` 中 `cleartextTrafficPermitted`），用于从局域网 HTTP 服务导入字体；targetSdk 34 下本地网络随 `INTERNET` 隐式授予，无需 `ACCESS_LOCAL_NETWORK`（该权限仅 targetSdk ≥ 37 强制）
 - 应用面向墨水屏低配设备优化，翻页与刷新策略优先保证流畅、低残影

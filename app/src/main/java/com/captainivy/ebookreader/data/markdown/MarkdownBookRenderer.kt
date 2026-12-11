@@ -4,6 +4,7 @@ import org.commonmark.ext.autolink.AutolinkExtension
 import org.commonmark.ext.gfm.strikethrough.StrikethroughExtension
 import org.commonmark.ext.gfm.tables.TablesExtension
 import org.commonmark.ext.task.list.items.TaskListItemsExtension
+import com.captainivy.ebookreader.data.math.MathSyntax
 import org.commonmark.node.Code
 import org.commonmark.node.HardLineBreak
 import org.commonmark.node.Heading
@@ -63,7 +64,8 @@ class MarkdownBookRenderer {
         val fallback = fallbackTitle?.trim().orEmpty().ifBlank { "未命名" }
         val normalized = stripBom(markdown).replace("\r\n", "\n").replace('\r', '\n')
         val (frontMatter, body) = splitFrontMatter(normalized)
-        val document = parser.parse(body)
+        // 先把数学公式替换为占位 token，避免 CommonMark 吞掉 LaTeX 反斜杠
+        val document = parser.parse(MathSyntax.embedMarkdown(body))
 
         val topNodes = collectTopLevelNodes(document)
         val headingIds = assignHeadingIds(document)
@@ -245,7 +247,7 @@ class MarkdownBookRenderer {
     private fun textOf(node: Node): String {
         val sb = StringBuilder()
         appendText(node, sb)
-        return sb.toString().trim()
+        return MathSyntax.plainText(sb.toString()).trim()
     }
 
     private fun appendText(node: Node, sb: StringBuilder) {

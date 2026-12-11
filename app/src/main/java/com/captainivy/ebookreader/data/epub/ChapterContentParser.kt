@@ -4,10 +4,13 @@ import android.graphics.Bitmap
 import android.graphics.Typeface
 import android.text.SpannableStringBuilder
 import android.text.Spanned
+import android.text.TextPaint
+import android.text.style.CharacterStyle
 import android.text.style.RelativeSizeSpan
 import android.text.style.StyleSpan
 import android.text.style.SuperscriptSpan
 import android.text.style.UnderlineSpan
+import com.captainivy.ebookreader.data.math.MathSyntax
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.TextNode
@@ -37,6 +40,19 @@ class TableBlock(
 ) : Block() {
     val plainText: String = rows.joinToString("\n") { row -> row.joinToString(" ") }
     val charCount: Int get() = plainText.length
+}
+
+/** 独立成段的数学公式；latex 为去掉定界符后的源码。 */
+class MathBlock(val latex: String) : Block() {
+    val charCount: Int get() = latex.length
+}
+
+/** 行内公式占位 span：携带 LaTeX 源码，排版阶段替换为公式位图。 */
+class MathSpan(
+    val latex: String,
+    val display: Boolean
+) : CharacterStyle() {
+    override fun updateDrawState(tp: TextPaint) {}
 }
 
 enum class TextStyle { NORMAL, H1, H2, H3, H4, H5, H6, LIST, QUOTE, CODE, CAPTION }
@@ -88,6 +104,7 @@ class ChapterContentParser {
             when (b) {
                 is TextBlock -> b.text.length
                 is TableBlock -> b.charCount
+                is MathBlock -> b.charCount
                 else -> 0
             }
         }
@@ -123,13 +140,20 @@ class ChapterContentParser {
         var buffer = SpannableStringBuilder()
 
         fun flush() {
-            if (buffer.isNotBlank()) out.add(TextBlock(SpannableStringBuilder(buffer), style, align))
+            if (buffer.isNotBlank()) {
+                val displayMath = singleDisplayMath(buffer)
+                if (displayMath != null) {
+                    out.add(MathBlock(displayMath))
+                } else {
+                    out.add(TextBlock(SpannableStringBuilder(buffer), style, align))
+                }
+            }
             buffer = SpannableStringBuilder()
         }
 
         for (node in container.childNodes()) {
             when (node) {
-                is TextNode -> buffer.append(node.text())
+                is TextNode -> appendTextWithMath(buffer, node.text())
                 is Element -> {
                     val name = node.normalName()
                     recordAnchor(node, out, buffer, anchors)
@@ -227,7 +251,58 @@ class ChapterContentParser {
     }
 
     private fun normalizeCellText(cell: Element): String =
-        cell.text().trim().replace(CELL_WHITESPACE, " ")
+        MathSyntax.plainText(cell.text()).trim().replace(CELL_WHITESPACE, " ")
+
+    /** 追加文本节点：把公式 token 还原为 LaTeX 源码并标记 [MathSpan] 占位 */
+    private fun appendTextWithMath(target: SpannableStringBuilder, text: String) {
+        if (text.indexOf(MathSyntax.TOKEN_START) < 0) {
+            target.append(text)
+            return
+        }
+        var index = 0
+        var plainStart = 0
+        while (index < text.length) {
+            if (text[index] != MathSyntax.TOKEN_START) {
+                index++
+                continue
+            }
+            val end = text.indexOf(MathSyntax.TOKEN_END, index + 1)
+            if (end < 0) break
+            if (index > plainStart) target.append(text, plainStart, index)
+            val formula = MathSyntax.decodeToken(text.substring(index, end + 1))
+            if (formula != null) {
+                val start = target.length
+                target.append(formula.latex)
+                target.setSpan(
+                    MathSpan(formula.latex, formula.display),
+                    start,
+                    target.length,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+            } else {
+                target.append(text, index, end + 1)
+            }
+            index = end + 1
+            plainStart = index
+        }
+        if (plainStart < text.length) target.append(text, plainStart, text.length)
+    }
+
+    /** 整段只有一条独立公式时返回 LaTeX 源码，用于降级为 [MathBlock] */
+    private fun singleDisplayMath(text: Spanned): String? {
+        val spans = text.getSpans(0, text.length, MathSpan::class.java)
+        if (spans.size != 1) return null
+        val span = spans[0] ?: return null
+        if (!span.display) return null
+        val start = text.getSpanStart(span)
+        val end = text.getSpanEnd(span)
+        if (start < 0 || end <= start) return null
+        return if (text.subSequence(0, start).isBlank() && text.subSequence(end, text.length).isBlank()) {
+            span.latex
+        } else {
+            null
+        }
+    }
 
     /** 处理列表：为每个 li 添加项目符号/序号，并递归处理嵌套块 */
     private fun processList(
@@ -284,9 +359,10 @@ class ChapterContentParser {
                 out.add(ImageBlock(it, it.width, it.height))
             }
         }
-        figure.selectFirst("figcaption")?.text()?.trim()?.let { caption ->
-            if (caption.isNotEmpty()) {
-                out.add(TextBlock(SpannableStringBuilder(caption), TextStyle.CAPTION, TextAlign.CENTER))
+        figure.selectFirst("figcaption")?.text()?.let { caption ->
+            val text = MathSyntax.plainText(caption).trim()
+            if (text.isNotEmpty()) {
+                out.add(TextBlock(SpannableStringBuilder(text), TextStyle.CAPTION, TextAlign.CENTER))
             }
         }
         // figure 内其它块级内容
@@ -306,7 +382,7 @@ class ChapterContentParser {
     private fun collectInline(el: Element, sb: SpannableStringBuilder, chapterHref: String) {
         for (node in el.childNodes()) {
             when (node) {
-                is TextNode -> sb.append(node.text())
+                is TextNode -> appendTextWithMath(sb, node.text())
                 is Element -> {
                     val name = node.normalName()
                     when {
@@ -396,6 +472,7 @@ class ChapterContentParser {
             when (b) {
                 is TextBlock -> len += b.text.length
                 is TableBlock -> len += b.charCount
+                is MathBlock -> len += b.charCount
                 else -> Unit
             }
         }

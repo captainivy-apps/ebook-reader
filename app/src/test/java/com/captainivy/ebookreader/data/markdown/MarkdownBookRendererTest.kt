@@ -10,6 +10,7 @@ import org.junit.Test
 import java.io.File
 import java.nio.charset.Charset
 import java.util.zip.ZipFile
+import com.captainivy.ebookreader.data.math.MathSyntax
 
 class MarkdownBookRendererTest {
 
@@ -166,6 +167,26 @@ class MarkdownBookRendererTest {
         assertTrue(html.contains("<table>"))
         assertTrue(html.contains("<th>名称</th>"))
         assertTrue(html.contains("<td>苹果</td>"))
+    }
+
+    @Test
+    fun `math formulas survive markdown rendering as tokens`() {
+        val md = """
+            # 公式 ${'$'}x^2${'$'}
+            行内公式 ${'$'}E=mc^2${'$'}
+
+            ${'$'}${'$'}
+            \frac{1}{2}
+            ${'$'}${'$'}
+        """.trimIndent()
+
+        val book = renderer.render(md, "book")
+        val html = book.chapters[1].xhtml
+
+        assertEquals("公式 x^2", book.title)
+        assertEquals(3, MathSyntax.formulasIn(html).size)
+        assertTrue(MathSyntax.plainText(html).contains("E=mc^2"))
+        assertTrue(MathSyntax.plainText(html).contains("\\frac{1}{2}"))
     }
 
     @Test

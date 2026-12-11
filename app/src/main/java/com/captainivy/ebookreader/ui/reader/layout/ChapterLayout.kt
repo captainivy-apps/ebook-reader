@@ -1,7 +1,9 @@
 package com.captainivy.ebookreader.ui.reader.layout
 
+import android.graphics.Bitmap
 import android.text.StaticLayout
 import com.captainivy.ebookreader.data.epub.Block
+import com.captainivy.ebookreader.data.epub.MathBlock
 import com.captainivy.ebookreader.data.epub.TableBlock
 import com.captainivy.ebookreader.data.epub.TextBlock
 
@@ -43,6 +45,14 @@ class TableLayoutData(
     val rows: List<TableRowLayout>
 )
 
+/** 独立公式排版数据：优先绘制位图，渲染失败时回退到 LaTeX 源码文本 */
+class MathLayoutData(
+    val bitmap: Bitmap?,
+    val fallbackLayout: StaticLayout?,
+    val drawWidth: Int,
+    val drawHeight: Int
+)
+
 /**
  * 一章排版结果：分页 + 每块 StaticLayout + 字符偏移映射。
  */
@@ -50,6 +60,7 @@ class ChapterLayout(
     val blocks: List<Block>,
     val layouts: Array<StaticLayout?>,
     val tables: Array<TableLayoutData?>,
+    val math: Array<MathLayoutData?>,
     val pages: List<Page>,
     val width: Int,
     val height: Int
@@ -142,6 +153,7 @@ class ChapterLayout(
     private fun charLength(block: Block): Int = when (block) {
         is TextBlock -> block.text.length
         is TableBlock -> block.charCount
+        is MathBlock -> block.charCount
         else -> 0
     }
 }

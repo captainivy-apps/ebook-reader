@@ -12,6 +12,7 @@ import android.view.MotionEvent
 import android.view.View
 import com.captainivy.ebookreader.data.epub.HorizontalRuleBlock
 import com.captainivy.ebookreader.data.epub.ImageBlock
+import com.captainivy.ebookreader.data.epub.MathBlock
 import com.captainivy.ebookreader.data.epub.NoteRefSpan
 import com.captainivy.ebookreader.data.epub.TableBlock
 import com.captainivy.ebookreader.data.epub.TextBlock
@@ -208,6 +209,7 @@ class ReaderView @JvmOverloads constructor(
                     canvas.drawBitmap(block.bitmap, null, imageRect, imagePaint)
                 }
                 is TableBlock -> drawTable(canvas, layout, item)
+                is MathBlock -> drawMath(canvas, layout, item)
                 else -> Unit
             }
         }
@@ -310,6 +312,33 @@ class ReaderView @JvmOverloads constructor(
             lineX += table.columnWidths[column]
         }
         canvas.drawLine(right, top, right, lineY, tableLinePaint)
+    }
+
+    /** 绘制独立公式：位图居中；渲染失败时绘制降级的 LaTeX 源码文本 */
+    private fun drawMath(canvas: Canvas, layout: ChapterLayout, item: PlacedItem) {
+        val data = layout.math.getOrNull(item.blockIndex) ?: return
+        val bitmap = data.bitmap
+        if (bitmap != null) {
+            imageRect.set(
+                item.xOffset.toFloat(),
+                item.top.toFloat(),
+                (item.xOffset + item.drawWidth).toFloat(),
+                (item.top + item.drawHeight).toFloat()
+            )
+            canvas.drawBitmap(bitmap, null, imageRect, imagePaint)
+            return
+        }
+        val fallback = data.fallbackLayout ?: return
+        canvas.save()
+        canvas.clipRect(
+            item.xOffset.toFloat(),
+            item.top.toFloat(),
+            (item.xOffset + item.drawWidth).toFloat(),
+            (item.top + item.height).toFloat()
+        )
+        canvas.translate(item.xOffset.toFloat(), item.top.toFloat())
+        fallback.draw(canvas)
+        canvas.restore()
     }
 
     private fun drawLabels(canvas: Canvas) {

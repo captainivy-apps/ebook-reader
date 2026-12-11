@@ -112,6 +112,8 @@ dependencies {
     implementation("org.commonmark:commonmark-ext-gfm-strikethrough:0.22.0")
     implementation("org.commonmark:commonmark-ext-task-list-items:0.22.0")
     implementation("org.commonmark:commonmark-ext-autolink:0.22.0")
+    // Markdown 数学公式：JLaTeXMath 本地渲染，离线可用（与 df-msg-center 一致）
+    implementation("ru.noties:jlatexmath-android:0.2.0")
 
     testImplementation("junit:junit:4.13.2")
 }
