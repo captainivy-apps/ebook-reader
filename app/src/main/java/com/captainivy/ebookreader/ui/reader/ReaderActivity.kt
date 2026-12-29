@@ -16,17 +16,21 @@ import android.os.Bundle
 import android.os.IBinder
 import android.os.SystemClock
 import android.util.TypedValue
-import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
-import android.widget.AdapterView
-import android.widget.ArrayAdapter
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ListView
 import android.widget.SeekBar
-import androidx.appcompat.app.AlertDialog
-import androidx.appcompat.app.AppCompatActivity
+import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -122,8 +126,14 @@ class ReaderActivity : AppCompatActivity() {
     private var bookReady = false
     private var pendingChapter = 0
     private var pendingOffset = 0
+    /** 上一次用于分页的正文可用尺寸（已扣除 ReaderView 自身 padding） */
     private var lastWidth = 0
     private var lastHeight = 0
+    private var paginationGeneration = 0L
+
+    private var readerPanelBackCallback: OnBackPressedCallback? = null
+    private var readerPanelCancelAction: (() -> Unit)? = null
+    private var readerPanelCleanupAction: (() -> Unit)? = null
 
     private var sessionStartElapsed = 0L
     private var sessionActive = false
@@ -218,9 +228,13 @@ class ReaderActivity : AppCompatActivity() {
             finish()
             return
         }
+        // 阅读页始终按整个窗口布局：系统栏只作为临时覆盖层，不参与阅读区尺寸计算
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
         binding = ActivityReaderBinding.inflate(layoutInflater)
         setContentView(binding.root)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        setupStableReaderViewport()
 
         applyReaderPadding()
         applyLeftHandIndicator()
@@ -244,10 +258,38 @@ class ReaderActivity : AppCompatActivity() {
         startSessionIfReady()
         startStatusUpdates()
         syncPositionFromStore()
+        applyImmersiveMode()
+    }
+
+    override fun onPostResume() {
+        super.onPostResume()
+        applyImmersiveMode()
+    }
+
+    /**
+     * 任何独立 Window（系统权限弹窗、输入法、未来新增的 Dialog）关闭后，
+     * 焦点回到阅读页时都统一恢复沉浸式，不依赖具体弹窗的关闭回调。
+     */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) applyImmersiveMode()
+    }
+
+    private fun applyImmersiveMode() {
+        if (isFinishing || isDestroyed) return
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         val controller = WindowCompat.getInsetsController(window, window.decorView)
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode)
+        if (!::binding.isInitialized) return
+        binding.readerRoot.requestApplyInsets()
+        if (!isInMultiWindowMode) applyImmersiveMode()
     }
 
     /** 用户按 Home/最近任务离开时尽早落库（比 onPause 更可靠的时机） */
@@ -380,6 +422,36 @@ class ReaderActivity : AppCompatActivity() {
         binding.readerView.setBands(header, footer)
     }
 
+    /**
+     * 只把不可变的安全区计入布局：
+     * - 普通全屏：只避让刘海/挖孔，状态栏与导航栏即使临时显示也只覆盖页面，不改变阅读区尺寸；
+     * - 多窗口：系统栏无法隐藏，作为真实布局约束避让。
+     */
+    private fun setupStableReaderViewport() {
+        ViewCompat.setOnApplyWindowInsetsListener(binding.readerRoot) { view, insets ->
+            val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            val bars = if (isInMultiWindow()) {
+                insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            } else {
+                Insets.NONE
+            }
+            val left = maxOf(cutout.left, bars.left)
+            val top = maxOf(cutout.top, bars.top)
+            val right = maxOf(cutout.right, bars.right)
+            val bottom = maxOf(cutout.bottom, bars.bottom)
+            if (view.paddingLeft != left || view.paddingTop != top ||
+                view.paddingRight != right || view.paddingBottom != bottom
+            ) {
+                view.setPadding(left, top, right, bottom)
+            }
+            insets
+        }
+        ViewCompat.requestApplyInsets(binding.readerRoot)
+    }
+
+    private fun isInMultiWindow(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInMultiWindowMode
+
     private fun loadBook() {
         lifecycleScope.launch {
             val loaded = withContext(Dispatchers.IO) {
@@ -422,6 +494,8 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     private fun onViewLayout() {
+        // 以阅读视图自身的尺寸作为真实视口变化信号；排版边距只改 padding，
+        // 由排版预览流程统一防抖重排，避免拖动滑块时被这里重复触发。
         val w = binding.readerView.width
         val h = binding.readerView.height
         if (w <= 0 || h <= 0) return
@@ -438,7 +512,8 @@ class ReaderActivity : AppCompatActivity() {
 
     private fun maybeStartReading() {
         if (!bookReady || layout != null) return
-        if (binding.readerView.width <= 0) return
+        val (w, h) = contentSize()
+        if (w <= 0 || h <= 0) return
         showChapter(pendingChapter, pendingOffset, pageTurn = false)
     }
 
@@ -489,10 +564,12 @@ class ReaderActivity : AppCompatActivity() {
             return
         }
         loadJob?.cancel()
+        prefetchJob?.cancel()
+        val generation = ++paginationGeneration
         loadJob = lifecycleScope.launch {
             try {
                 val cached = loadChapter(index, w, h) ?: return@launch
-                if (!isActive) return@launch
+                if (!isActive || generation != paginationGeneration) return@launch
                 val newLayout = cached.layout
                 val anchorOffset = anchor?.let { cached.anchors[it] }
                 chapterIndex = index
@@ -1426,14 +1503,115 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
-    // --------------------------------------------------------------- dialogs
+    // ------------------------------------------------------ in-window panels
+    //
+    // 阅读器内的所有面板都绘制在同一个 Activity Window 中：
+    // 不创建 Dialog Window，不抢窗口焦点，因此不会唤起系统栏或改变阅读区尺寸。
 
-    /** 墨水屏设备禁用弹窗动画，避免过渡动画产生多余的局部刷新与残影；普通设备不变。 */
-    private fun AlertDialog.Builder.showForEink(): AlertDialog {
-        val dialog = create()
-        if (einkRefresh.available) dialog.window?.setWindowAnimations(0)
-        dialog.show()
-        return dialog
+    private fun showReaderPanel(
+        title: CharSequence,
+        content: View,
+        positiveText: CharSequence? = getString(android.R.string.ok),
+        onPositive: (() -> Unit)? = null,
+        negativeText: CharSequence? = getString(android.R.string.cancel),
+        onNegative: (() -> Unit)? = null,
+        dim: Boolean = true
+    ) {
+        dismissReaderPanel(cancel = true)
+        binding.readerOverlay.setBackgroundColor(if (dim) 0x66000000 else Color.TRANSPARENT)
+        binding.readerPanelTitle.text = title
+        binding.readerPanelContent.removeAllViews()
+        val contentParams = content.layoutParams
+        val panelParams = if (contentParams is FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams(contentParams)
+        } else {
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        binding.readerPanelContent.addView(content, panelParams)
+
+        binding.readerPanelPositive.visibility =
+            if (positiveText != null) View.VISIBLE else View.GONE
+        binding.readerPanelPositive.text = positiveText
+        binding.readerPanelPositive.setOnClickListener {
+            dismissReaderPanel()
+            onPositive?.invoke()
+        }
+        binding.readerPanelNegative.visibility =
+            if (negativeText != null) View.VISIBLE else View.GONE
+        binding.readerPanelNegative.text = negativeText
+        binding.readerPanelNegative.setOnClickListener { dismissReaderPanel(cancel = true) }
+        readerPanelCancelAction = onNegative
+
+        binding.readerOverlay.setOnClickListener { dismissReaderPanel(cancel = true) }
+        val back = object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                dismissReaderPanel(cancel = true)
+            }
+        }
+        readerPanelBackCallback = back
+        onBackPressedDispatcher.addCallback(this, back)
+        binding.readerOverlay.visibility = View.VISIBLE
+        binding.readerOverlay.announceForAccessibility(title)
+    }
+
+    private fun dismissReaderPanel(cancel: Boolean = false) {
+        val visible = binding.readerOverlay.visibility == View.VISIBLE
+        val cancelAction = readerPanelCancelAction
+        val cleanupAction = readerPanelCleanupAction
+        readerPanelCancelAction = null
+        readerPanelCleanupAction = null
+        readerPanelBackCallback?.let {
+            it.isEnabled = false
+            it.remove()
+        }
+        readerPanelBackCallback = null
+        binding.readerOverlay.visibility = View.GONE
+        if (visible && cancel) cancelAction?.invoke()
+        if (visible) cleanupAction?.invoke()
+        binding.readerPanelContent.removeAllViews()
+    }
+
+    /** 面板正文可用的最大高度，为标题与按钮区留出空间 */
+    private fun panelBodyMaxHeight(): Int {
+        val root = binding.readerRoot
+        val available = if (root.height > 0) {
+            root.height - root.paddingTop - root.paddingBottom
+        } else {
+            resources.displayMetrics.heightPixels - root.paddingTop - root.paddingBottom
+        }
+        return (available - dp(150)).coerceAtLeast(dp(160))
+    }
+
+    private fun messagePanelContent(message: CharSequence): View {
+        val text = TextView(this).apply {
+            text = message
+            textSize = 15f
+            setTextColor(0xFF333333.toInt())
+            setLineSpacing(0f, 1.15f)
+            setPadding(dp(20), dp(6), dp(20), dp(16))
+        }
+        return MaxHeightScrollView(this).apply {
+            maxHeight = panelBodyMaxHeight()
+            addView(
+                text,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+    }
+
+    private fun showMessagePanel(title: CharSequence, message: CharSequence) {
+        showReaderPanel(
+            title = title,
+            content = messagePanelContent(message),
+            positiveText = getString(android.R.string.ok),
+            negativeText = null
+        )
     }
 
     private fun showMetaDialog() {
@@ -1447,37 +1625,41 @@ class ReaderActivity : AppCompatActivity() {
             append("章节：").append(b.chapterCount).append('\n')
             append("路径：").append(b.filePath)
         }
-        AlertDialog.Builder(this)
-            .setTitle(R.string.book_meta)
-            .setMessage(msg)
-            .setPositiveButton(android.R.string.ok, null)
-            .showForEink()
+        showMessagePanel(getString(R.string.book_meta), msg)
     }
 
     private fun showTocDialog() {
         if (tocItems.isEmpty()) {
-            AlertDialog.Builder(this)
-                .setTitle(R.string.menu_toc)
-                .setMessage(R.string.toc_empty)
-                .setPositiveButton(android.R.string.ok, null)
-                .showForEink()
+            showMessagePanel(getString(R.string.menu_toc), getString(R.string.toc_empty))
             return
         }
         val adapter = TocAdapter(this, tocItems, chapterIndex)
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(R.string.menu_toc)
-            .setAdapter(adapter) { _, which ->
-                stopTts()
+        val listView = ListView(this).apply {
+            this.adapter = adapter
+            divider = null
+            setPadding(0, 0, 0, dp(4))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                minOf(tocItems.size * dp(56), panelBodyMaxHeight())
+            )
+            setOnItemClickListener { _, _, which, _ ->
                 val item = tocItems[which]
+                dismissReaderPanel()
+                stopTts()
                 val target = item.spineIndex.coerceIn(0, chapters.size - 1)
                 showChapter(target, 0, pageTurn = false, anchor = item.anchor)
                 hideBars()
             }
-            .setNegativeButton(android.R.string.cancel, null)
-            .showForEink()
+        }
+        showReaderPanel(
+            title = getString(R.string.menu_toc),
+            content = listView,
+            positiveText = null,
+            negativeText = getString(android.R.string.cancel)
+        )
         // 打开目录时自动定位到当前阅读章节
         val position = currentTocPosition()
-        dialog.listView?.post { dialog.listView?.setSelectionFromTop(position, dp(12)) }
+        listView.post { listView.setSelectionFromTop(position, dp(12)) }
     }
 
     /** 当前阅读章节在目录列表中的位置：优先精确匹配，否则取最靠前的所在章节 */
@@ -1511,22 +1693,7 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     private fun showNoteDialog(message: String) {
-        val scroll = android.widget.ScrollView(this).apply {
-            val pad = dp(20)
-            setPadding(pad, pad / 2, pad, pad / 2)
-            addView(
-                android.widget.TextView(this@ReaderActivity).apply {
-                    text = message
-                    textSize = 15f
-                    setTextColor(0xFF333333.toInt())
-                }
-            )
-        }
-        AlertDialog.Builder(this)
-            .setTitle(R.string.note_title)
-            .setView(scroll)
-            .setPositiveButton(android.R.string.ok, null)
-            .showForEink()
+        showMessagePanel(getString(R.string.note_title), message)
     }
 
     private fun showBrightnessDialog() {
@@ -1543,11 +1710,12 @@ class ReaderActivity : AppCompatActivity() {
             override fun onStartTrackingTouch(sb: SeekBar?) {}
             override fun onStopTrackingTouch(sb: SeekBar?) {}
         })
-        AlertDialog.Builder(this)
-            .setTitle(R.string.menu_brightness)
-            .setView(view)
-            .setPositiveButton(android.R.string.ok, null)
-            .showForEink()
+        showReaderPanel(
+            title = getString(R.string.menu_brightness),
+            content = view,
+            positiveText = getString(android.R.string.ok),
+            negativeText = null
+        )
     }
 
     private fun showTypographyDialog() {
@@ -1566,10 +1734,8 @@ class ReaderActivity : AppCompatActivity() {
             fontLabels.add(FontManager.displayName(f.name)); fontValues.add(f.absolutePath)
         }
         fontValuesHolder = fontValues
-        bindingTypo.spinnerFont.adapter =
-            ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, fontLabels)
-        val currentFontIndex = fontValues.indexOf(prefs.fontFamily).coerceAtLeast(0)
-        bindingTypo.spinnerFont.setSelection(currentFontIndex)
+        typoFontIndex = fontValues.indexOf(prefs.fontFamily).coerceAtLeast(0)
+        bindingTypo.btnFont.text = fontButtonText(fontLabels[typoFontIndex])
 
         bindingTypo.seekFontSize.max = 32
         bindingTypo.seekFontSize.progress = (prefs.fontSizeSp - 12f).toInt().coerceIn(0, 32)
@@ -1583,15 +1749,15 @@ class ReaderActivity : AppCompatActivity() {
         bindingTypo.switchIndent.isChecked = prefs.indentFirstLine
         bindingTypo.switchJustify.isChecked = prefs.justify
 
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(R.string.menu_typography)
-            .setView(bindingTypo.root)
-            .setPositiveButton(android.R.string.ok, null)
-            .setNegativeButton(android.R.string.cancel) { _, _ ->
-                snapshot.restore(prefs)
-                applyTypographyPreview()
+        // 字体选择在同窗口内展开，不使用 Spinner 的独立弹窗
+        bindingTypo.btnFont.setOnClickListener {
+            if (bindingTypo.fontOptions.visibility == View.VISIBLE) {
+                bindingTypo.fontOptions.visibility = View.GONE
+            } else {
+                bindFontOptions(bindingTypo, fontLabels)
+                bindingTypo.fontOptions.visibility = View.VISIBLE
             }
-            .create()
+        }
 
         // 初值设置完成后再挂监听，实时预览排版效果
         val seekListener = object : SeekBar.OnSeekBarChangeListener {
@@ -1605,17 +1771,6 @@ class ReaderActivity : AppCompatActivity() {
         bindingTypo.seekFontSize.setOnSeekBarChangeListener(seekListener)
         bindingTypo.seekLineSpacing.setOnSeekBarChangeListener(seekListener)
         bindingTypo.seekMargin.setOnSeekBarChangeListener(seekListener)
-        bindingTypo.spinnerFont.onItemSelectedListener =
-            object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(
-                    parent: AdapterView<*>?,
-                    view: View?,
-                    position: Int,
-                    id: Long
-                ) = applyTypographyControls(bindingTypo)
-
-                override fun onNothingSelected(parent: AdapterView<*>?) {}
-            }
         bindingTypo.switchIndent.setOnCheckedChangeListener { _, _ ->
             applyTypographyControls(bindingTypo)
         }
@@ -1623,20 +1778,66 @@ class ReaderActivity : AppCompatActivity() {
             applyTypographyControls(bindingTypo)
         }
 
-        dialog.setOnShowListener {
-            // 不遮挡背景，方便在弹窗打开时实时看到正文变化
-            dialog.window?.apply {
-                clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-                setGravity(Gravity.BOTTOM)
-            }
-        }
-        // 墨水屏禁用弹窗滑动动画，避免过渡帧造成额外刷新
-        if (einkRefresh.available) dialog.window?.setWindowAnimations(0)
-        dialog.show()
+        bindingTypo.root.maxHeight = panelBodyMaxHeight()
+        showReaderPanel(
+            title = getString(R.string.menu_typography),
+            content = bindingTypo.root,
+            positiveText = getString(android.R.string.ok),
+            negativeText = getString(android.R.string.cancel),
+            onNegative = {
+                snapshot.restore(prefs)
+                bindingTypo.fontOptions.visibility = View.GONE
+                applyTypographyPreview()
+            },
+            // 不遮挡背景，方便在面板打开时实时看到正文变化
+            dim = false
+        )
     }
 
     private var fontValuesHolder: List<String> = emptyList()
+    private var typoFontIndex = 0
     private var typoReloadJob: Job? = null
+
+    private fun fontButtonText(label: String): String = "$label  ▾"
+
+    private fun selectableItemBackground(): android.graphics.drawable.Drawable? {
+        val value = TypedValue()
+        if (!theme.resolveAttribute(android.R.attr.selectableItemBackground, value, true)) {
+            return null
+        }
+        return ContextCompat.getDrawable(this, value.resourceId)
+    }
+
+    private fun bindFontOptions(bindingTypo: DialogTypoBinding, labels: List<String>) {
+        val container = bindingTypo.fontOptions
+        container.removeAllViews()
+        val background = selectableItemBackground()
+        labels.forEachIndexed { index, label ->
+            val selected = index == typoFontIndex
+            val row = TextView(this).apply {
+                text = if (selected) "✓  $label" else "　　$label"
+                textSize = 15f
+                setTextColor(if (selected) 0xFF2F6FB0.toInt() else 0xFF333333.toInt())
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                isClickable = true
+                isFocusable = true
+                setBackground(background?.constantState?.newDrawable())
+                setOnClickListener {
+                    typoFontIndex = index
+                    bindingTypo.btnFont.text = fontButtonText(label)
+                    bindingTypo.fontOptions.visibility = View.GONE
+                    applyTypographyControls(bindingTypo)
+                }
+            }
+            container.addView(
+                row,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+    }
 
     private fun applyTypographyControls(bindingTypo: DialogTypoBinding) {
         applyTypography(bindingTypo)
@@ -1654,9 +1855,8 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     private fun applyTypography(bindingTypo: DialogTypoBinding) {
-        val idx = bindingTypo.spinnerFont.selectedItemPosition
-        if (idx in fontValuesHolder.indices) {
-            prefs.fontFamily = fontValuesHolder[idx]
+        if (typoFontIndex in fontValuesHolder.indices) {
+            prefs.fontFamily = fontValuesHolder[typoFontIndex]
         }
         prefs.fontSizeSp = 12f + bindingTypo.seekFontSize.progress
         prefs.lineSpacing = 1.0f + bindingTypo.seekLineSpacing.progress / 10f
